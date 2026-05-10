@@ -1,22 +1,23 @@
 import React, { useState } from 'react';
-import { Plus, TrendingUp, Calendar, Award, Heart, Brain, DollarSign, Clock, LogOut, User, ArrowRight, CheckCircle, Edit2, Trash2, Settings } from 'lucide-react';
+import { Plus, Heart, Brain, DollarSign, Clock, LogOut, ArrowRight, Edit2, Trash2, Settings, Flame, Bell, BellOff, Check } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { useHabits } from '../hooks/useHabits';
 import { useMockHabits } from '../hooks/useMockData';
 import { useCustomHabits, useMockCustomHabits } from '../hooks/useCustomHabits';
 import { useUserPreferences, useMockUserPreferences } from '../hooks/useUserPreferences';
+import { useReminder } from '../hooks/useReminder';
 import CustomHabitModal from './CustomHabitModal';
-import { habitTypes, getAllHabitTypes, calculateTotalAssetValue, calculateLifeMinutes } from '../utils/habitTypes';
+import { habitTypes, calculateTotalAssetValue, calculateLifeMinutes } from '../utils/habitTypes';
 
 const HealthAssetTracker = ({ user, onLogout }) => {
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
   const [activeTab, setActiveTab] = useState('record');
-  const [pendingHabits, setPendingHabits] = useState([]);
-  const [pendingRemovals, setPendingRemovals] = useState([]);
-  const [registering, setRegistering] = useState(false);
-  const [showSuccessMessage, setShowSuccessMessage] = useState(false);
+  const [processingHabit, setProcessingHabit] = useState(null);
+  const [celebration, setCelebration] = useState(null);
+  const [editMode, setEditMode] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [selectedStatCategory, setSelectedStatCategory] = useState('all');
-  
+
   // カスタム習慣モーダル関連
   const [showCustomHabitModal, setShowCustomHabitModal] = useState(false);
   const [editingCustomHabit, setEditingCustomHabit] = useState(null);
@@ -60,6 +61,15 @@ const HealthAssetTracker = ({ user, onLogout }) => {
     isDefaultHabitDisabled
   } = userPreferencesHook(user?.uid);
 
+  // リマインダー
+  const {
+    enabled: reminderEnabled,
+    time: reminderTime,
+    permission: notificationPermission,
+    toggleReminder,
+    setReminderTime,
+  } = useReminder(user?.uid);
+
   // 全習慣タイプ（既存 + カスタム）- 無効化された習慣を除外
   const enabledDefaultHabits = Object.fromEntries(
     Object.entries(habitTypes).filter(([key, habit]) => !isDefaultHabitDisabled(key))
@@ -70,87 +80,45 @@ const HealthAssetTracker = ({ user, onLogout }) => {
   const todayCompletedHabits = getHabitsForDate(selectedDate).map(h => h.type);
   const todayHabitRecords = getHabitsForDate(selectedDate);
 
-  // 習慣のON/OFFを切り替え（常時編集モード）
-  const toggleHabit = (habitType) => {
+  // ワンタップで習慣を即時保存/削除
+  const toggleHabit = async (habitType) => {
+    if (processingHabit) return;
     const isCompleted = todayCompletedHabits.includes(habitType);
-    const isPendingRemoval = pendingRemovals.some(r => r.type === habitType);
-    const isPendingAdd = pendingHabits.some(h => h.type === habitType);
 
-    if (isCompleted && !isPendingRemoval) {
-      // 完了済みを削除待ちに
-      removeCompletedHabit(habitType);
-    } else if (isPendingRemoval) {
-      // 削除待ちを取消
-      const habit = pendingRemovals.find(r => r.type === habitType);
-      if (habit) cancelRemoval(habit.id);
-    } else if (isPendingAdd) {
-      // 追加待ちを取消
-      const habit = pendingHabits.find(h => h.type === habitType);
-      if (habit) removePendingHabit(habit.id);
-    } else {
-      // 新しく追加
-      addPendingHabit(habitType);
-    }
-  };
-
-  // 保留中の習慣を追加
-  const addPendingHabit = (habitType, duration = 1) => {
-    const habit = {
-      id: `temp-${Date.now()}`,  // 文字列に変換
-      type: habitType,
-      duration,
-      date: selectedDate,
-    };
-    setPendingHabits(prev => [...prev, habit]);
-  };
-
-  // 完了済み習慣を削除（削除待ちリストに追加）
-  const removeCompletedHabit = (habitType) => {
-    const habitToRemove = todayHabitRecords.find(h => h.type === habitType);
-    if (habitToRemove) {
-      setPendingRemovals(prev => [...prev, habitToRemove]);
-    }
-  };
-
-  // 削除待ちから取り消し
-  const cancelRemoval = (habitId) => {
-    setPendingRemovals(prev => prev.filter(h => h.id !== habitId));
-  };
-
-  // 保留中の習慣を削除
-  const removePendingHabit = (habitId) => {
-    setPendingHabits(prev => prev.filter(h => h.id !== habitId));
-  };
-
-  // 習慣を登録/削除
-  const registerChanges = async () => {
-    if (pendingHabits.length === 0 && pendingRemovals.length === 0) return;
-
+    setProcessingHabit(habitType);
     try {
-      setRegistering(true);
-      
-      // 新しい習慣を追加
-      if (pendingHabits.length > 0) {
-        await addHabits(pendingHabits);
+      if (isCompleted) {
+        const habitToRemove = todayHabitRecords.find(h => h.type === habitType);
+        if (habitToRemove) {
+          await removeHabits([habitToRemove]);
+        }
+      } else {
+        await addHabits([{
+          id: `temp-${Date.now()}`,
+          type: habitType,
+          duration: 1,
+          date: selectedDate,
+        }]);
+        triggerCelebration(habitType);
       }
-      
-      // 習慣を削除
-      if (pendingRemovals.length > 0) {
-        await removeHabits(pendingRemovals);
-      }
-      
-      setPendingHabits([]);
-      setPendingRemovals([]);
-      
-      // 成功メッセージを表示
-      setShowSuccessMessage(true);
-      setTimeout(() => setShowSuccessMessage(false), 3000);
     } catch (error) {
-      console.error('Registration failed:', error);
-      alert(`処理に失敗しました: ${error.message}`);
+      console.error('toggleHabit failed:', error);
+      alert(`保存に失敗しました: ${error.message}`);
     } finally {
-      setRegistering(false);
+      setProcessingHabit(null);
     }
+  };
+
+  // タップ時の小さな祝福フィードバック
+  const triggerCelebration = (habitType) => {
+    const config = allHabitTypes[habitType];
+    if (!config) return;
+    setCelebration({
+      key: `${habitType}-${Date.now()}`,
+      icon: config.icon,
+      name: config.name,
+    });
+    setTimeout(() => setCelebration(null), 1200);
   };
 
   const todayHabits = getHabitsForDate(selectedDate);
@@ -414,57 +382,68 @@ const HealthAssetTracker = ({ user, onLogout }) => {
   const filteredStats = getFilteredStats();
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-purple-50 p-4">
-      <div className="max-w-md mx-auto bg-white rounded-2xl shadow-xl overflow-hidden">
-        {/* ヘッダー */}
-        <div className="bg-gradient-to-r from-blue-600 to-purple-600 p-6 text-white">
-          <div className="flex items-center justify-between mb-2">
-            <h1 className="text-2xl font-bold">LifeStock</h1>
-            <div className="flex items-center space-x-2">
-              <img 
-                src={user?.photoURL} 
-                alt={user?.displayName} 
-                className="w-8 h-8 rounded-full"
-                onError={(e) => {
-                  e.target.style.display = 'none';
-                }}
-              />
+    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-purple-50 p-2 sm:p-4">
+      <div className="max-w-md mx-auto bg-white rounded-2xl shadow-xl overflow-hidden relative">
+        {/* ヘッダー（コンパクト1行） */}
+        <div className="bg-gradient-to-r from-blue-600 to-purple-600 px-4 py-3 text-white">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="text-lg font-bold tracking-tight">LifeStock</h1>
+              {streaks.current > 0 && (
+                <span className="inline-flex items-center gap-1 bg-white/20 rounded-full px-2 py-0.5 text-xs font-medium">
+                  <Flame size={12} />
+                  {streaks.current}日連続
+                </span>
+              )}
+              {isMockMode && (
+                <span className="text-[10px] bg-yellow-400 text-yellow-900 px-1.5 py-0.5 rounded-full">
+                  DEMO
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => setShowSettings(true)}
+                className="p-1.5 hover:bg-white/20 rounded-lg transition-colors"
+                title="設定"
+              >
+                <Settings size={18} />
+              </button>
+              {user?.photoURL && (
+                <img
+                  src={user.photoURL}
+                  alt={user?.displayName}
+                  className="w-7 h-7 rounded-full border border-white/30"
+                  onError={(e) => { e.target.style.display = 'none'; }}
+                />
+              )}
               <button
                 onClick={onLogout}
-                className="p-2 hover:bg-white/20 rounded-lg transition-colors"
+                className="p-1.5 hover:bg-white/20 rounded-lg transition-colors"
                 title="ログアウト"
               >
-                <LogOut size={20} />
+                <LogOut size={18} />
               </button>
             </div>
           </div>
-          <p className="opacity-90">今日の良い行動が、未来の財産になる</p>
-          <div className="flex items-center justify-between mt-1">
-            <p className="text-sm opacity-75">
-              こんにちは、{user?.displayName?.split(' ')[0] || 'ユーザー'}さん
-            </p>
-            {isMockMode && (
-              <span className="text-xs bg-yellow-400 text-yellow-900 px-2 py-1 rounded-full">
-                デモモード
-              </span>
-            )}
-          </div>
         </div>
 
-        {/* 成功メッセージ */}
-        {showSuccessMessage && (
-          <div className="bg-green-500 text-white p-4 text-center">
-            <div className="flex items-center justify-center space-x-2">
-              <CheckCircle size={20} />
-              <span className="font-bold">今日もお疲れ様でした！</span>
+        {/* タップ祝福オーバーレイ */}
+        {celebration && (
+          <div
+            key={celebration.key}
+            className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center"
+          >
+            <div className="bg-white/95 shadow-xl rounded-full px-5 py-3 flex items-center gap-2 animate-celebrate">
+              <span className="text-3xl">{celebration.icon}</span>
+              <span className="font-bold text-green-600">+1 {celebration.name}</span>
             </div>
-            <p className="text-sm mt-1">良い習慣の積み重ねが未来を変えます✨</p>
           </div>
         )}
 
         {/* エラー表示 */}
         {(error || customHabitsError) && (
-          <div className="bg-red-50 border-l-4 border-red-400 p-4 m-4">
+          <div className="bg-red-50 border-l-4 border-red-400 p-3 m-3">
             <p className="text-red-700 text-sm">{error || customHabitsError}</p>
           </div>
         )}
@@ -505,211 +484,175 @@ const HealthAssetTracker = ({ user, onLogout }) => {
 
         {/* 記録タブ */}
         {activeTab === 'record' && (
-          <div className="p-6">
-            <div className="flex items-center justify-between mb-6">
-              <h2 className="text-xl font-bold text-gray-800">今日の習慣記録</h2>
-              <input
-                type="date"
-                value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-                className="border border-gray-300 rounded-lg px-3 py-1 text-sm"
-              />
+          <div className="p-4 sm:p-5">
+            {/* 今日のサマリー */}
+            <div className="mb-4">
+              <div className="flex items-center justify-between mb-2">
+                <div>
+                  <div className="text-xs text-gray-500">
+                    {selectedDate === new Date().toISOString().split('T')[0]
+                      ? '今日の進捗'
+                      : `${selectedDate} の進捗`}
+                  </div>
+                  <div className="flex items-baseline gap-1">
+                    <span className="text-2xl font-bold text-gray-800">
+                      {todayHabits.length}
+                    </span>
+                    <span className="text-sm text-gray-400">
+                      / {Object.keys(allHabitTypes).length}
+                    </span>
+                  </div>
+                </div>
+                <input
+                  type="date"
+                  value={selectedDate}
+                  onChange={(e) => setSelectedDate(e.target.value)}
+                  className="border border-gray-300 rounded-lg px-2 py-1 text-xs"
+                />
+              </div>
+
+              {/* プログレスバー */}
+              <div className="h-2 bg-gray-200 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-blue-500 to-purple-500 rounded-full transition-all duration-500"
+                  style={{
+                    width: `${Object.keys(allHabitTypes).length > 0
+                      ? (todayHabits.length / Object.keys(allHabitTypes).length) * 100
+                      : 0}%`,
+                  }}
+                />
+              </div>
+
+              {todayHabits.length > 0 && (
+                <div className="flex items-center gap-3 mt-2 text-xs text-gray-600">
+                  <span className="inline-flex items-center gap-1">
+                    <Heart size={12} className="text-pink-500" />
+                    +{todayLifeMinutes}分
+                  </span>
+                  {todayAssetIncrease > 0 && (
+                    <span className="inline-flex items-center gap-1">
+                      <DollarSign size={12} className="text-green-500" />
+                      +¥{todayAssetIncrease.toLocaleString()}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
-            {/* 使い方説明 */}
-            <div className="bg-blue-50 rounded-lg p-3 mb-4 border border-blue-200">
-              <p className="text-blue-800 text-sm">
-                💡 <strong>操作方法</strong>: 習慣ボタンをタップしてON/OFFを切り替えできます。変更後は「変更を登録」で確定してください。
-              </p>
+            {/* 編集モードトグル */}
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-sm font-semibold text-gray-700">習慣</h3>
+              <button
+                onClick={() => setEditMode((v) => !v)}
+                className={`text-xs px-2.5 py-1 rounded-full border transition-colors ${
+                  editMode
+                    ? 'bg-purple-100 border-purple-300 text-purple-700'
+                    : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'
+                }`}
+              >
+                {editMode ? '編集中（タップで完了）' : '習慣を編集'}
+              </button>
             </div>
 
-            {/* 習慣ボタン */}
-            <div className="grid grid-cols-2 gap-3 mb-6">
+            {/* 習慣ボタン（ワンタップ即保存） */}
+            <div className="grid grid-cols-2 gap-3 mb-4">
               {Object.entries(allHabitTypes).map(([habitKey, habit]) => {
-                const isCompleted = todayCompletedHabits.includes(habitKey) && !pendingRemovals.some(r => r.type === habitKey);
-                const isPending = pendingHabits.some(h => h.type === habitKey);
-                const isPendingRemoval = pendingRemovals.some(r => r.type === habitKey);
-                
-                // 状態に応じたスタイルを決定
-                const getButtonStyle = () => {
-                  if (isPendingRemoval) {
-                    return 'bg-red-200 text-red-700 border-2 border-red-400';
-                  } else if (isCompleted || isPending) {
-                    return 'bg-green-200 text-green-700 border-2 border-green-400';
-                  } else {
-                    return 'bg-gray-100 text-gray-600 border-2 border-gray-300 hover:bg-gray-200';
-                  }
-                };
+                const isCompleted = todayCompletedHabits.includes(habitKey);
+                const isProcessing = processingHabit === habitKey;
 
-                const getIcon = () => {
-                  if (isPendingRemoval) return '❌';
-                  if (isCompleted || isPending) return '✅';
-                  return habit.icon;
-                };
+                const buttonStyle = isCompleted
+                  ? 'bg-gradient-to-br from-green-400 to-emerald-500 text-white border-transparent shadow-lg'
+                  : 'bg-white text-gray-700 border-gray-200 hover:border-blue-300 hover:bg-blue-50';
 
-                const getStatusText = () => {
-                  if (isPendingRemoval) return '削除予定';
-                  if (isPending) return '追加予定';
-                  if (isCompleted) return '完了済み';
-                  return habit.description;
-                };
-                
                 return (
                   <div key={habitKey} className="relative">
                     <button
-                      onClick={() => toggleHabit(habitKey)}
-                      className={`w-full p-4 rounded-xl font-medium shadow-lg transform transition-all hover:scale-105 active:scale-95 ${getButtonStyle()}`}
+                      onClick={() => !editMode && toggleHabit(habitKey)}
+                      disabled={editMode || isProcessing}
+                      className={`w-full p-3 rounded-xl font-medium shadow-sm border-2 transform transition-all active:scale-95 ${buttonStyle} ${
+                        editMode ? 'opacity-70' : 'hover:scale-[1.02]'
+                      } ${isProcessing ? 'opacity-60' : ''}`}
                     >
-                      <div className="text-2xl mb-1">
-                        {getIcon()}
+                      <div className="flex items-start justify-between mb-1">
+                        <span className="text-2xl">{habit.icon}</span>
+                        {isCompleted && (
+                          <span className="bg-white/30 rounded-full p-0.5">
+                            <Check size={14} strokeWidth={3} />
+                          </span>
+                        )}
                       </div>
-                      <div className="text-sm">{habit.name}</div>
-                      <div className="text-xs mt-1 opacity-80">
-                        {getStatusText()}
+                      <div className="text-sm font-semibold text-left">{habit.name}</div>
+                      <div className={`text-[10px] mt-0.5 text-left ${isCompleted ? 'text-white/80' : 'text-gray-400'}`}>
+                        {habit.description}
                       </div>
                     </button>
-                    
-                    {/* 編集・削除ボタン */}
-                    <div className="absolute top-1 right-1 flex space-x-1">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (habit.isCustom) {
-                            const customHabit = customHabits.find(h => h.id === habit.customId);
-                            if (customHabit) handleEditCustomHabit(customHabit);
-                          } else {
-                            // デフォルト習慣の編集
-                            handleEditDefaultHabit(habitKey, habit);
-                          }
-                        }}
-                        className="p-1 bg-white bg-opacity-80 hover:bg-opacity-100 rounded-full shadow-sm transition-all"
-                        title="編集"
-                      >
-                        <Edit2 size={12} className="text-gray-600" />
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (habit.isCustom) {
-                            const customHabit = customHabits.find(h => h.id === habit.customId);
-                            if (customHabit) handleDeleteCustomHabit(habit.customId, customHabit.name);
-                          } else {
-                            // デフォルト習慣の削除（無効化）
-                            handleDeleteDefaultHabit(habitKey, habit.name);
-                          }
-                        }}
-                        className="p-1 bg-white bg-opacity-80 hover:bg-opacity-100 rounded-full shadow-sm transition-all"
-                        title={habit.isCustom ? "削除" : "無効化"}
-                      >
-                        <Trash2 size={12} className="text-red-500" />
-                      </button>
-                    </div>
+
+                    {/* 編集モード時のみ編集・削除ボタンを表示 */}
+                    {editMode && (
+                      <div className="absolute top-1 right-1 flex space-x-1 z-10">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (habit.isCustom) {
+                              const customHabit = customHabits.find(h => h.id === habit.customId);
+                              if (customHabit) handleEditCustomHabit(customHabit);
+                            } else {
+                              handleEditDefaultHabit(habitKey, habit);
+                            }
+                          }}
+                          className="p-1 bg-white hover:bg-gray-100 rounded-full shadow-md transition-all"
+                          title="編集"
+                        >
+                          <Edit2 size={12} className="text-gray-600" />
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (habit.isCustom) {
+                              const customHabit = customHabits.find(h => h.id === habit.customId);
+                              if (customHabit) handleDeleteCustomHabit(habit.customId, customHabit.name);
+                            } else {
+                              handleDeleteDefaultHabit(habitKey, habit.name);
+                            }
+                          }}
+                          className="p-1 bg-white hover:bg-gray-100 rounded-full shadow-md transition-all"
+                          title={habit.isCustom ? "削除" : "無効化"}
+                        >
+                          <Trash2 size={12} className="text-red-500" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
 
             {/* カスタム習慣追加ボタン */}
-            <div className="mb-6">
-              <button
-                onClick={handleAddCustomHabit}
-                className="w-full p-4 border-2 border-dashed border-gray-300 rounded-xl text-gray-600 hover:border-purple-400 hover:text-purple-600 transition-all flex items-center justify-center space-x-2"
-              >
-                <Plus size={20} />
-                <span className="font-medium">新しい習慣を追加</span>
-              </button>
-            </div>
+            <button
+              onClick={handleAddCustomHabit}
+              className="w-full p-3 mb-4 border-2 border-dashed border-gray-300 rounded-xl text-sm text-gray-500 hover:border-purple-400 hover:text-purple-600 transition-all flex items-center justify-center space-x-2"
+            >
+              <Plus size={16} />
+              <span>新しい習慣を追加</span>
+            </button>
 
-            {/* 変更概要 */}
-            {(pendingHabits.length > 0 || pendingRemovals.length > 0) && (
-              <div className="bg-yellow-50 rounded-xl p-4 mb-6 border border-yellow-200">
-                <h3 className="font-bold text-yellow-800 mb-3">変更内容</h3>
-                
-                {pendingHabits.length > 0 && (
-                  <div className="mb-2">
-                    <h4 className="text-green-700 font-medium mb-1">追加予定 ({pendingHabits.length}件)</h4>
-                    <div className="text-sm text-green-600">
-                      {pendingHabits.map(h => allHabitTypes[h.type]?.name || h.type).join(', ')}
-                    </div>
-                  </div>
-                )}
-                
-                {pendingRemovals.length > 0 && (
-                  <div>
-                    <h4 className="text-red-700 font-medium mb-1">削除予定 ({pendingRemovals.length}件)</h4>
-                    <div className="text-sm text-red-600">
-                      {pendingRemovals.map(h => allHabitTypes[h.type]?.name || h.type).join(', ')}
-                    </div>
-                  </div>
-                )}
+            {/* 全完了お祝い */}
+            {todayHabits.length > 0 && todayHabits.length === Object.keys(allHabitTypes).length && (
+              <div className="bg-gradient-to-r from-yellow-100 to-orange-100 border border-yellow-300 rounded-xl p-4 mb-4 text-center">
+                <div className="text-3xl mb-1">🎉</div>
+                <div className="font-bold text-orange-700">今日のすべての習慣を達成！</div>
+                <div className="text-xs text-orange-600 mt-1">この調子で続けましょう</div>
               </div>
-            )}
-
-            {/* 今日の実績 */}
-            <div className="bg-gray-50 rounded-xl p-4 mb-6">
-              <h3 className="font-bold text-gray-800 mb-3">今日の実績</h3>
-              {todayHabits.length === 0 ? (
-                <p className="text-gray-500 text-center py-4">まだ記録がありません</p>
-              ) : (
-                <>
-                  <div className="bg-blue-50 rounded-lg p-3 mb-3 text-center">
-                    <div className="text-blue-800 font-bold text-lg">
-                      健康寿命 +{todayLifeMinutes}分
-                    </div>
-                    <div className="text-blue-600 text-sm">今日の努力で延びた寿命</div>
-                  </div>
-                  <div className="space-y-2">
-                    {todayHabits.map((habit) => {
-                      const config = allHabitTypes[habit.type];
-                      return (
-                        <div key={habit.id} className="flex items-center justify-between bg-white p-3 rounded-lg">
-                          <div className="flex items-center">
-                            <span className="text-xl mr-3 w-6 text-center">
-                              {config?.icon || '📝'}
-                            </span>
-                            <span className="font-medium">{config?.name || habit.type}</span>
-                          </div>
-                          <div className="text-right text-sm text-gray-600">
-                            {habit.value?.lifeDays && (
-                              <div>健康寿命+{calculateLifeMinutes(habit.value.lifeDays)}分</div>
-                            )}
-                            {habit.value?.medicalSavings && <div>医療費-¥{habit.value.medicalSavings}</div>}
-                            {habit.value?.skillAssets && <div>スキル+¥{habit.value.skillAssets}</div>}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </>
-              )}
-            </div>
-
-            {/* 登録ボタン */}
-            {(pendingHabits.length > 0 || pendingRemovals.length > 0) && (
-              <button
-                onClick={registerChanges}
-                disabled={registering}
-                className="w-full btn-primary disabled:opacity-50 disabled:cursor-not-allowed mb-4"
-              >
-                {registering ? (
-                  <div className="flex items-center justify-center space-x-2">
-                    <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-white"></div>
-                    <span>更新中...</span>
-                  </div>
-                ) : (
-                  `変更を登録 (追加${pendingHabits.length}件 / 削除${pendingRemovals.length}件)`
-                )}
-              </button>
             )}
 
             {/* 資産確認ボタン */}
             {todayHabits.length > 0 && (
               <button
                 onClick={() => setActiveTab('assets')}
-                className="w-full bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 text-white font-bold py-4 px-6 rounded-xl shadow-lg transform transition-all hover:scale-105 active:scale-95 flex items-center justify-center space-x-2"
+                className="w-full bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 text-white font-bold py-3 px-6 rounded-xl shadow-lg transform transition-all hover:scale-[1.02] active:scale-95 flex items-center justify-center space-x-2"
               >
-                <span>未来資産を確認！</span>
-                <ArrowRight size={20} />
+                <span>未来資産を確認</span>
+                <ArrowRight size={18} />
               </button>
             )}
           </div>
@@ -1030,6 +973,108 @@ const HealthAssetTracker = ({ user, onLogout }) => {
           editingHabit={editingCustomHabit}
           loading={customHabitLoading}
         />
+
+        {/* 設定モーダル */}
+        {showSettings && (
+          <div
+            className="fixed inset-0 z-40 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => setShowSettings(false)}
+          >
+            <div
+              className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl p-5 max-h-[85vh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="text-lg font-bold">設定</h2>
+                <button
+                  onClick={() => setShowSettings(false)}
+                  className="text-gray-400 hover:text-gray-600 text-xl leading-none"
+                >
+                  ×
+                </button>
+              </div>
+
+              {/* リマインダー設定 */}
+              <section className="mb-6">
+                <h3 className="text-sm font-semibold text-gray-700 mb-2 flex items-center gap-2">
+                  {reminderEnabled ? <Bell size={16} /> : <BellOff size={16} />}
+                  リマインダー
+                </h3>
+                <p className="text-xs text-gray-500 mb-3">
+                  指定した時間に通知でアプリを開くきっかけを作ります(アプリを開いている間のみ動作)
+                </p>
+
+                {notificationPermission === 'denied' && (
+                  <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3 text-xs text-yellow-800 mb-3">
+                    通知がブラウザ設定でブロックされています。ブラウザの権限設定から許可してください。
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-3 bg-gray-50 rounded-lg p-3">
+                  <span className="text-sm">通知を有効化</span>
+                  <button
+                    onClick={toggleReminder}
+                    disabled={notificationPermission === 'denied'}
+                    className={`relative w-11 h-6 rounded-full transition-colors disabled:opacity-50 ${
+                      reminderEnabled ? 'bg-blue-500' : 'bg-gray-300'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform ${
+                        reminderEnabled ? 'translate-x-5' : ''
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 mt-2 bg-gray-50 rounded-lg p-3">
+                  <span className="text-sm">通知時刻</span>
+                  <input
+                    type="time"
+                    value={reminderTime}
+                    onChange={(e) => setReminderTime(e.target.value)}
+                    className="border border-gray-300 rounded-lg px-2 py-1 text-sm"
+                  />
+                </div>
+              </section>
+
+              {/* 無効化された習慣の再有効化 */}
+              {(preferences?.disabledDefaultHabits || []).length > 0 && (
+                <section className="mb-6">
+                  <h3 className="text-sm font-semibold text-gray-700 mb-2">
+                    無効化された習慣
+                  </h3>
+                  <div className="space-y-2">
+                    {(preferences?.disabledDefaultHabits || []).map((key) => {
+                      const h = habitTypes[key];
+                      if (!h) return null;
+                      return (
+                        <div key={key} className="flex items-center justify-between bg-gray-50 rounded-lg p-2">
+                          <span className="text-sm">
+                            {h.icon} {h.name}
+                          </span>
+                          <button
+                            onClick={() => enableDefaultHabit(key)}
+                            className="text-xs px-2 py-1 bg-blue-500 text-white rounded-lg hover:bg-blue-600"
+                          >
+                            再有効化
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              <button
+                onClick={() => setShowSettings(false)}
+                className="w-full bg-gray-100 hover:bg-gray-200 text-gray-700 font-medium py-2.5 rounded-lg"
+              >
+                閉じる
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
